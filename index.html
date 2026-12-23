@@ -30,6 +30,8 @@ button.go{width:100%;background:var(--who);color:#fff;border:0;margin-top:16px;f
 .row{display:flex;gap:8px;align-items:center;justify-content:space-between;padding:10px 0;border-bottom:1px solid var(--line)}
 .row small{display:block;color:var(--mute)}.row b{font-variant-numeric:tabular-nums;white-space:nowrap}
 .row span{margin-right:auto}
+.pie{width:200px;height:200px;border-radius:50%;margin:12px auto}
+.dot{display:inline-block;width:10px;height:10px;border-radius:50%;margin-right:6px}
 nav{position:fixed;bottom:0;left:0;right:0;display:flex;background:var(--card);border-top:1px solid var(--line);padding-bottom:env(safe-area-inset-bottom)}
 nav button{flex:1;border:0;border-radius:0;min-height:56px}
 nav button[aria-pressed=true]{color:var(--who);font-weight:700;box-shadow:inset 0 3px var(--who)}
@@ -53,6 +55,7 @@ details{margin-top:20px}summary{cursor:pointer;padding:8px 0}
   <label id="toWrap">To account<select id="toAccount"></select></label>
   <label id="fxWrap">Amount received<input id="toAmount" inputmode="decimal"></label>
   <label id="catWrap">Category<select id="category"></select></label>
+  <label id="subWrap">Subcategory (optional)<select id="subcategory"></select></label>
   <label>Date<input id="date" type="date"></label>
   <label>Note<input id="note" maxlength="200"></label>
   <button class="go" id="save">Save transaction</button>
@@ -69,20 +72,31 @@ details{margin-top:20px}summary{cursor:pointer;padding:8px 0}
   </details>
   <details><summary>Edit categories</summary>
     <label>Type<select id="cType"><option value="expense">Expense</option><option value="income">Income</option></select></label>
-    <label>New category<input id="cName"></label>
+    <label>Under category<select id="cParent"></select></label>
+    <label>Name<input id="cName"></label>
     <button class="go" id="addCategory">Add category</button>
     <div id="cats"></div>
   </details>
   <details><summary>Connection</summary><button id="logout">Disconnect this device</button></details>
 </section>
+<section id="reports" hidden>
+  <div class="seg" id="modes"><button data-mode="month">month</button><button data-mode="year">year</button><button data-mode="range">dates</button></div>
+  <label id="monthWrap">Month<input id="month" type="month"></label>
+  <label id="yearWrap">Year<input id="year" type="number" min="2000" max="2100"></label>
+  <label class="rangeWrap">From<input id="from" type="date"></label>
+  <label class="rangeWrap">To<input id="to" type="date"></label>
+  <label id="rcurWrap">Currency<select id="rcur"></select></label>
+  <h2>Expenses</h2><div id="rexpense"></div>
+  <h2>Income</h2><div id="rincome"></div>
+</section>
 </main>
-<nav><button data-tab="add">Add</button><button data-tab="accounts">Accounts</button></nav>
+<nav><button data-tab="add">Add</button><button data-tab="accounts">Accounts</button><button data-tab="reports">Reports</button></nav>
 <div id="msg" role="status" hidden></div>
 <script>
 const $ = id => document.getElementById(id);
 const store = (k, v) => { try { if (v === undefined) return localStorage.getItem(k); localStorage.setItem(k, v); } catch (e) { return null; } };
 let data = {accounts: [], categories: [], transactions: []};
-let user = store('user') || 'Jon', type = 'expense', tab = 'add', url = store('url'), pass = store('pass'), busy = false, pendingId = null;
+let user = store('user') || 'Jon', type = 'expense', tab = 'add', mode = 'month', url = store('url'), pass = store('pass'), busy = false, pendingId = null;
 const today = () => new Date(Date.now() - new Date().getTimezoneOffset() * 60000).toISOString().slice(0, 10);
 const uid = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
 const num = s => Number(String(s).replace(/,/g, ''));
@@ -110,7 +124,7 @@ async function run(action, payload, done) {
 }
 function options(el, list) {
   const old = el.value;
-  el.replaceChildren(...list.map(v => new Option(v, v)));
+  el.replaceChildren(...list.map(v => new Option(v || '(none)', v)));
   if (list.includes(old)) el.value = old;
 }
 function row(title, sub, right, label, onClick) {
@@ -128,12 +142,54 @@ function balance(name) {
   }
   return t;
 }
+const mains = t => data.categories.filter(c => c.Type === t && !c.Parent).map(c => String(c.Name));
+const COLORS = ['#2f6fb3','#d9594c','#3a9d6e','#e0a028','#8a5cc2','#1f9fb5','#c9538a','#7c8b2a','#a8673c','#5c6bc0','#8b98a1','#e07b39'];
+function report() {
+  document.querySelectorAll('[data-mode]').forEach(b => b.setAttribute('aria-pressed', b.dataset.mode === mode));
+  $('monthWrap').hidden = mode !== 'month'; $('yearWrap').hidden = mode !== 'year';
+  document.querySelectorAll('.rangeWrap').forEach(e => e.hidden = mode !== 'range');
+  const curs = [...new Set(data.accounts.map(a => String(a.Currency)))];
+  options($('rcur'), curs); $('rcurWrap').hidden = curs.length < 2;
+  const inPeriod = d => mode === 'month' ? d.startsWith($('month').value) : mode === 'year' ? d.startsWith($('year').value)
+    : d >= $('from').value && d <= $('to').value;
+  for (const t of ['expense', 'income']) {
+    const sums = {};
+    for (const x of data.transactions)
+      if (x.Type === t && cur(String(x.Account)) === $('rcur').value && inPeriod(x.Date))
+        sums[x.Category] = (sums[x.Category] || 0) + Number(x.Amount);
+    const list = Object.entries(sums).sort((a, b) => b[1] - a[1]), total = list.reduce((s, e) => s + e[1], 0);
+    const box = $('r' + t);
+    if (!total) { box.textContent = 'Nothing recorded for this period.'; continue; }
+    let at = 0;
+    const colour = i => COLORS[i % COLORS.length];
+    const pie = document.createElement('div'); pie.className = 'pie';
+    pie.style.background = 'conic-gradient(' + list.map((e, i) => colour(i) + ' ' + at + '% ' + (at += e[1] / total * 100) + '%').join(',') + ')';
+    box.replaceChildren(pie, row('Total', '', money(total, $('rcur').value)), ...list.map((e, i) => {
+      const r = row(e[0], (e[1] / total * 100).toFixed(1) + '%', money(e[1], $('rcur').value));
+      const dot = document.createElement('i'); dot.className = 'dot'; dot.style.background = colour(i);
+      r.firstChild.prepend(dot);
+      return r;
+    }));
+  }
+}
+function editBalance(name) {
+  const now = Math.round(balance(name) * 100) / 100;
+  const input = prompt('New balance for ' + name, now.toFixed(2));
+  if (input === null) return;
+  const next = num(input), diff = Math.round((next - now) * 100) / 100;
+  if (input.trim() === '' || !isFinite(next)) return say('Enter a number.');
+  if (diff && confirm('Record ' + money(Math.abs(diff), cur(name)) + ' as ' + (diff > 0 ? 'income' : 'expense') + ' (Balance adjustment)?'))
+    run('adjustBalance', {id: uid(), user, account: name, balance: next, date: today()}, 'Balance updated');
+}
 function formState() {
   const tr = type === 'transfer';
   $('toWrap').hidden = !tr; $('catWrap').hidden = tr;
   $('fxWrap').hidden = !tr || cur($('account').value) === cur($('toAccount').value);
   $('fromLabel').textContent = tr ? 'From account' : 'Account';
-  options($('category'), data.categories.filter(c => c.Type === type).map(c => String(c.Name)));
+  options($('category'), mains(type));
+  const subs = data.categories.filter(c => c.Type === type && String(c.Parent) === $('category').value).map(c => String(c.Name));
+  $('subWrap').hidden = tr || !subs.length;
+  options($('subcategory'), ['', ...subs]);
 }
 function render() {
   const connected = url && pass;
@@ -142,17 +198,18 @@ function render() {
   document.querySelectorAll('[data-type]').forEach(b => b.setAttribute('aria-pressed', b.dataset.type === type));
   document.querySelectorAll('[data-tab]').forEach(b => b.setAttribute('aria-pressed', b.dataset.tab === tab));
   $('setup').hidden = !!connected; $('add').hidden = !connected || tab !== 'add'; $('accounts').hidden = !connected || tab !== 'accounts';
+  $('reports').hidden = !connected || tab !== 'reports';
   const names = data.accounts.map(a => String(a.Name));
   options($('account'), names); options($('toAccount'), names);
   formState();
   const totals = {};
   $('balances').replaceChildren(...data.accounts.map(a => {
     const b = balance(String(a.Name)); totals[a.Currency] = (totals[a.Currency] || 0) + b;
-    return row(a.Name, a.Owner, money(b, a.Currency));
+    return row(a.Name, a.Owner, money(b, a.Currency), 'Edit', () => editBalance(String(a.Name)));
   }), ...Object.entries(totals).map(([c, t]) => row('Total ' + c, '', money(t, c))));
   if (!names.length) $('balances').textContent = 'No accounts yet. Add one below.';
   $('history').replaceChildren(...data.transactions.slice().reverse().sort((a, b) => b.Date.localeCompare(a.Date)).slice(0, 50).map(x =>
-    row(x.Type === 'transfer' ? x.Account + ' to ' + x.ToAccount : x.Category + ', ' + x.Account,
+    row(x.Type === 'transfer' ? x.Account + ' to ' + x.ToAccount : x.Category + (x.Subcategory ? ' / ' + x.Subcategory : '') + ', ' + x.Account,
       [x.Date, x.User, x.Note].filter(Boolean).join(', '),
       (x.Type === 'income' ? '+' : x.Type === 'expense' ? '−' : '') + money(Number(x.Amount), cur(String(x.Account))),
       'Delete', e => {
@@ -160,12 +217,18 @@ function render() {
         if (btn.textContent === 'Delete') { btn.textContent = 'Confirm'; return; }
         run('deleteTransaction', {id: x.ID}, 'Deleted');
       })));
-  $('cats').replaceChildren(...data.categories.map(c => row(c.Name, c.Type, '', 'Hide', () => run('hideCategory', {type: c.Type, name: String(c.Name)}, 'Hidden'))));
+  options($('cParent'), ['', ...mains($('cType').value)]);
+  $('cats').replaceChildren(...data.categories.filter(c => !c.Parent || mains(c.Type).includes(String(c.Parent))).map(c =>
+    row(c.Name, c.Parent ? c.Type + ', under ' + c.Parent : c.Type, '', 'Hide', () => run('hideCategory', {type: c.Type, name: String(c.Name), parent: String(c.Parent || '')}, 'Hidden'))));
+  report();
 }
 document.querySelectorAll('button[data-user]').forEach(b => b.onclick = () => { user = b.dataset.user; pendingId = null; store('user', user); render(); });
 document.querySelectorAll('[data-type]').forEach(b => b.onclick = () => { type = b.dataset.type; pendingId = null; render(); });
 document.querySelectorAll('[data-tab]').forEach(b => b.onclick = () => { tab = b.dataset.tab; render(); });
-$('account').onchange = $('toAccount').onchange = formState;
+$('account').onchange = $('toAccount').onchange = $('category').onchange = formState;
+$('cType').onchange = render;
+document.querySelectorAll('[data-mode]').forEach(b => b.onclick = () => { mode = b.dataset.mode; report(); });
+$('month').onchange = $('year').onchange = $('from').onchange = $('to').onchange = $('rcur').onchange = report;
 $('add').oninput = () => pendingId = null; // an edited entry is a new entry
 $('save').onclick = async () => {
   const amount = num($('amount').value), a = $('account').value, to = $('toAccount').value;
@@ -175,7 +238,7 @@ $('save').onclick = async () => {
   if (type === 'transfer' && a === to) return say('Choose two different accounts.');
   if (type === 'transfer' && !(toAmount > 0)) return say('Enter the amount received.');
   pendingId = pendingId || uid();
-  const ok = await run('addTransaction', {id: pendingId, user, type, account: a, toAccount: to, category: $('category').value,
+  const ok = await run('addTransaction', {id: pendingId, user, type, account: a, toAccount: to, category: $('category').value, subcategory: $('subWrap').hidden ? '' : $('subcategory').value,
     amount, toAmount, date: $('date').value, note: $('note').value}, 'Saved');
   if (ok) { pendingId = null; $('amount').value = $('toAmount').value = $('note').value = ''; }
 };
@@ -183,7 +246,7 @@ $('addAccount').onclick = async () => {
   if (await run('addAccount', {name: $('aName').value, owner: $('aOwner').value, currency: $('aCur').value, opening: num($('aOpen').value) || 0}, 'Account added')) $('aName').value = $('aOpen').value = '';
 };
 $('addCategory').onclick = async () => {
-  if (await run('addCategory', {type: $('cType').value, name: $('cName').value}, 'Category added')) $('cName').value = '';
+  if (await run('addCategory', {type: $('cType').value, name: $('cName').value, parent: $('cParent').value}, 'Category added')) $('cName').value = '';
 };
 $('connect').onclick = async () => {
   url = $('url').value.trim(); pass = $('pass').value;
@@ -194,7 +257,8 @@ $('connect').onclick = async () => {
 $('logout').onclick = () => { try { localStorage.clear(); } catch (e) {} location.reload(); };
 const sync = () => { if (url && pass && !document.hidden) run('load'); };
 try { data = JSON.parse(store('cache')) || data; } catch (e) {}
-$('date').value = today();
+$('date').value = $('to').value = today();
+$('month').value = today().slice(0, 7); $('year').value = today().slice(0, 4); $('from').value = today().slice(0, 8) + '01';
 render(); sync();
 document.addEventListener('visibilitychange', sync);
 setInterval(sync, 60000);
