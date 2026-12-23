@@ -1,0 +1,204 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<title>Our money</title>
+<link rel="manifest" href="manifest.json">
+<link rel="apple-touch-icon" href="icon-192.png">
+<meta name="theme-color" content="#1f4e8c">
+<style>
+:root{color-scheme:light dark;--bg:#f3f6f7;--card:#fff;--ink:#14222b;--mute:#5d6e78;--line:#d5dee3;--who:#1f4e8c}
+:root[data-user="Meiyee"]{--who:#8a2f62}
+@media(prefers-color-scheme:dark){:root{--bg:#10181d;--card:#19242b;--ink:#e8eef1;--mute:#98a9b3;--line:#2d3c45}}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--ink);font:16px/1.45 system-ui,sans-serif;padding-bottom:calc(80px + env(safe-area-inset-bottom))}
+header{background:var(--who);color:#fff;padding:calc(14px + env(safe-area-inset-top)) 16px 14px}
+header div,main{max-width:520px;margin:auto}
+header div{display:flex;gap:8px;align-items:center}
+h1{font-size:1.2rem;margin:0 auto 0 0}h2{font-size:1rem;margin:24px 0 8px}
+main{padding:16px}
+button,input,select{font:inherit;color:inherit;background:var(--card);border:1px solid var(--line);border-radius:8px;padding:10px;min-height:44px}
+input,select{width:100%}
+label{display:block;margin-top:12px;color:var(--mute);font-size:.9rem}label>*{color:var(--ink);margin-top:4px}
+header button{background:none;color:#fff;border-color:#fff8}
+header button[aria-pressed=true]{background:#fff;color:var(--who)}
+button.go{width:100%;background:var(--who);color:#fff;border:0;margin-top:16px;font-weight:600}
+.seg{display:flex;gap:6px}.seg button{flex:1;text-transform:capitalize}
+.seg button[aria-pressed=true]{border:2px solid var(--who);font-weight:600}
+#amount{font-size:2.6rem;text-align:right;font-variant-numeric:tabular-nums;border:0;border-bottom:3px solid var(--who);border-radius:0;background:none}
+.row{display:flex;gap:8px;align-items:center;justify-content:space-between;padding:10px 0;border-bottom:1px solid var(--line)}
+.row small{display:block;color:var(--mute)}.row b{font-variant-numeric:tabular-nums;white-space:nowrap}
+.row span{margin-right:auto}
+nav{position:fixed;bottom:0;left:0;right:0;display:flex;background:var(--card);border-top:1px solid var(--line);padding-bottom:env(safe-area-inset-bottom)}
+nav button{flex:1;border:0;border-radius:0;min-height:56px}
+nav button[aria-pressed=true]{color:var(--who);font-weight:700;box-shadow:inset 0 3px var(--who)}
+#msg{position:fixed;left:16px;right:16px;bottom:calc(68px + env(safe-area-inset-bottom));background:var(--ink);color:var(--bg);padding:10px;border-radius:8px;text-align:center}
+details{margin-top:20px}summary{cursor:pointer;padding:8px 0}
+[hidden]{display:none!important}
+</style>
+</head>
+<body>
+<header><div><h1>Our money</h1><button data-user="Jon">Jon</button><button data-user="Meiyee">Meiyee</button></div></header>
+<main>
+<section id="setup" hidden>
+  <label>Apps Script web app URL<input id="url" type="url" placeholder="https://script.google.com/macros/s/…/exec"></label>
+  <label>Passcode<input id="pass" type="password"></label>
+  <button class="go" id="connect">Connect</button>
+</section>
+<section id="add" hidden>
+  <div class="seg" id="types"><button data-type="expense">expense</button><button data-type="income">income</button><button data-type="transfer">transfer</button></div>
+  <label>Amount<input id="amount" inputmode="decimal" placeholder="0.00"></label>
+  <label><span id="fromLabel">Account</span><select id="account"></select></label>
+  <label id="toWrap">To account<select id="toAccount"></select></label>
+  <label id="fxWrap">Amount received<input id="toAmount" inputmode="decimal"></label>
+  <label id="catWrap">Category<select id="category"></select></label>
+  <label>Date<input id="date" type="date"></label>
+  <label>Note<input id="note" maxlength="200"></label>
+  <button class="go" id="save">Save transaction</button>
+</section>
+<section id="accounts" hidden>
+  <div id="balances"></div>
+  <h2>Recent transactions</h2><div id="history"></div>
+  <details><summary>Add an account</summary>
+    <label>Name<input id="aName"></label>
+    <label>Owner<select id="aOwner"><option>Jon</option><option>Meiyee</option><option>Joint</option></select></label>
+    <label>Currency code<input id="aCur" value="NZD" maxlength="3"></label>
+    <label>Opening balance<input id="aOpen" inputmode="decimal" placeholder="0.00"></label>
+    <button class="go" id="addAccount">Add account</button>
+  </details>
+  <details><summary>Edit categories</summary>
+    <label>Type<select id="cType"><option value="expense">Expense</option><option value="income">Income</option></select></label>
+    <label>New category<input id="cName"></label>
+    <button class="go" id="addCategory">Add category</button>
+    <div id="cats"></div>
+  </details>
+  <details><summary>Connection</summary><button id="logout">Disconnect this device</button></details>
+</section>
+</main>
+<nav><button data-tab="add">Add</button><button data-tab="accounts">Accounts</button></nav>
+<div id="msg" role="status" hidden></div>
+<script>
+const $ = id => document.getElementById(id);
+const store = (k, v) => { try { if (v === undefined) return localStorage.getItem(k); localStorage.setItem(k, v); } catch (e) { return null; } };
+let data = {accounts: [], categories: [], transactions: []};
+let user = store('user') || 'Jon', type = 'expense', tab = 'add', url = store('url'), pass = store('pass'), busy = false, pendingId = null;
+const today = () => new Date(Date.now() - new Date().getTimezoneOffset() * 60000).toISOString().slice(0, 10);
+const uid = () => Date.now().toString(36) + Math.random().toString(36).slice(2, 8);
+const num = s => Number(String(s).replace(/,/g, ''));
+const money = (n, c) => c + ' ' + n.toLocaleString('en', {minimumFractionDigits: 2, maximumFractionDigits: 2});
+const acct = n => data.accounts.find(a => String(a.Name) === n);
+const cur = n => (acct(n) || {}).Currency || '';
+
+function say(t) { $('msg').textContent = t; $('msg').hidden = false; clearTimeout(say.t); say.t = setTimeout(() => $('msg').hidden = true, 4000); }
+
+async function api(action, payload) {
+  const res = await fetch(url, {method: 'POST', headers: {'Content-Type': 'text/plain'},
+    body: JSON.stringify({action, passcode: pass, data: payload})});
+  const out = await res.json();
+  if (!out.ok) throw new Error(out.error);
+  data = out.data;
+  store('cache', JSON.stringify(data));
+}
+async function run(action, payload, done) {
+  if (busy) { if (action !== 'load') say('Still syncing. Try again in a moment.'); return false; }
+  busy = true;
+  if (action !== 'load') say('Saving…');
+  try { await api(action, payload); render(); if (done) say(done); return true; }
+  catch (e) { say('Not synced: ' + e.message); return false; }
+  finally { busy = false; }
+}
+function options(el, list) {
+  const old = el.value;
+  el.replaceChildren(...list.map(v => new Option(v, v)));
+  if (list.includes(old)) el.value = old;
+}
+function row(title, sub, right, label, onClick) {
+  const d = document.createElement('div'); d.className = 'row';
+  const s = document.createElement('span'), m = document.createElement('small'), b = document.createElement('b');
+  s.textContent = title; m.textContent = sub; s.append(m); b.textContent = right; d.append(s, b);
+  if (label) { const x = document.createElement('button'); x.textContent = label; x.onclick = onClick; d.append(x); }
+  return d;
+}
+function balance(name) {
+  let t = Number(acct(name).OpeningBalance) || 0;
+  for (const x of data.transactions) {
+    if (String(x.Account) === name) t += x.Type === 'income' ? Number(x.Amount) : -x.Amount;
+    if (x.Type === 'transfer' && String(x.ToAccount) === name) t += Number(x.ToAmount);
+  }
+  return t;
+}
+function formState() {
+  const tr = type === 'transfer';
+  $('toWrap').hidden = !tr; $('catWrap').hidden = tr;
+  $('fxWrap').hidden = !tr || cur($('account').value) === cur($('toAccount').value);
+  $('fromLabel').textContent = tr ? 'From account' : 'Account';
+  options($('category'), data.categories.filter(c => c.Type === type).map(c => String(c.Name)));
+}
+function render() {
+  const connected = url && pass;
+  document.documentElement.dataset.user = user;
+  document.querySelectorAll('[data-user]').forEach(b => b.tagName === 'BUTTON' && b.setAttribute('aria-pressed', b.dataset.user === user));
+  document.querySelectorAll('[data-type]').forEach(b => b.setAttribute('aria-pressed', b.dataset.type === type));
+  document.querySelectorAll('[data-tab]').forEach(b => b.setAttribute('aria-pressed', b.dataset.tab === tab));
+  $('setup').hidden = !!connected; $('add').hidden = !connected || tab !== 'add'; $('accounts').hidden = !connected || tab !== 'accounts';
+  const names = data.accounts.map(a => String(a.Name));
+  options($('account'), names); options($('toAccount'), names);
+  formState();
+  const totals = {};
+  $('balances').replaceChildren(...data.accounts.map(a => {
+    const b = balance(String(a.Name)); totals[a.Currency] = (totals[a.Currency] || 0) + b;
+    return row(a.Name, a.Owner, money(b, a.Currency));
+  }), ...Object.entries(totals).map(([c, t]) => row('Total ' + c, '', money(t, c))));
+  if (!names.length) $('balances').textContent = 'No accounts yet. Add one below.';
+  $('history').replaceChildren(...data.transactions.slice().reverse().sort((a, b) => b.Date.localeCompare(a.Date)).slice(0, 50).map(x =>
+    row(x.Type === 'transfer' ? x.Account + ' to ' + x.ToAccount : x.Category + ', ' + x.Account,
+      [x.Date, x.User, x.Note].filter(Boolean).join(', '),
+      (x.Type === 'income' ? '+' : x.Type === 'expense' ? '−' : '') + money(Number(x.Amount), cur(String(x.Account))),
+      'Delete', e => {
+        const btn = e.target;
+        if (btn.textContent === 'Delete') { btn.textContent = 'Confirm'; return; }
+        run('deleteTransaction', {id: x.ID}, 'Deleted');
+      })));
+  $('cats').replaceChildren(...data.categories.map(c => row(c.Name, c.Type, '', 'Hide', () => run('hideCategory', {type: c.Type, name: String(c.Name)}, 'Hidden'))));
+}
+document.querySelectorAll('button[data-user]').forEach(b => b.onclick = () => { user = b.dataset.user; pendingId = null; store('user', user); render(); });
+document.querySelectorAll('[data-type]').forEach(b => b.onclick = () => { type = b.dataset.type; pendingId = null; render(); });
+document.querySelectorAll('[data-tab]').forEach(b => b.onclick = () => { tab = b.dataset.tab; render(); });
+$('account').onchange = $('toAccount').onchange = formState;
+$('add').oninput = () => pendingId = null; // an edited entry is a new entry
+$('save').onclick = async () => {
+  const amount = num($('amount').value), a = $('account').value, to = $('toAccount').value;
+  const fx = !$('fxWrap').hidden, toAmount = fx ? num($('toAmount').value) : amount;
+  if (!(amount > 0)) return say('Enter an amount above zero.');
+  if (!a) return say('Add an account first.');
+  if (type === 'transfer' && a === to) return say('Choose two different accounts.');
+  if (type === 'transfer' && !(toAmount > 0)) return say('Enter the amount received.');
+  pendingId = pendingId || uid();
+  const ok = await run('addTransaction', {id: pendingId, user, type, account: a, toAccount: to, category: $('category').value,
+    amount, toAmount, date: $('date').value, note: $('note').value}, 'Saved');
+  if (ok) { pendingId = null; $('amount').value = $('toAmount').value = $('note').value = ''; }
+};
+$('addAccount').onclick = async () => {
+  if (await run('addAccount', {name: $('aName').value, owner: $('aOwner').value, currency: $('aCur').value, opening: num($('aOpen').value) || 0}, 'Account added')) $('aName').value = $('aOpen').value = '';
+};
+$('addCategory').onclick = async () => {
+  if (await run('addCategory', {type: $('cType').value, name: $('cName').value}, 'Category added')) $('cName').value = '';
+};
+$('connect').onclick = async () => {
+  url = $('url').value.trim(); pass = $('pass').value;
+  if (!url.startsWith('https://script.google.com/')) { url = null; return say('Paste the web app URL ending in /exec.'); }
+  if (await run('load', null, 'Connected')) { store('url', url); store('pass', pass); } else url = pass = null;
+  render();
+};
+$('logout').onclick = () => { try { localStorage.clear(); } catch (e) {} location.reload(); };
+const sync = () => { if (url && pass && !document.hidden) run('load'); };
+try { data = JSON.parse(store('cache')) || data; } catch (e) {}
+$('date').value = today();
+render(); sync();
+document.addEventListener('visibilitychange', sync);
+setInterval(sync, 60000);
+if ('serviceWorker' in navigator) navigator.serviceWorker.register('sw.js');
+</script>
+</body>
+</html>
