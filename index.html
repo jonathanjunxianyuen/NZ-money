@@ -30,6 +30,9 @@ button.go{width:100%;background:var(--who);color:#fff;border:0;margin-top:16px;f
 .row{display:flex;gap:8px;align-items:center;justify-content:space-between;padding:10px 0;border-bottom:1px solid var(--line)}
 .row small{display:block;color:var(--mute)}.row b{font-variant-numeric:tabular-nums;white-space:nowrap}
 .row span{margin-right:auto}
+.drill{margin:0}.drill summary{list-style:none;padding:0}.drill summary::-webkit-details-marker{display:none}
+.drill summary b::after{content:' ▾'}.drill[open] summary b::after{content:' ▴'}
+.drill>div{margin-left:20px}.drill .pie{width:140px;height:140px}
 .pie{width:200px;height:200px;border-radius:50%;margin:12px auto}
 .dot{display:inline-block;width:10px;height:10px;border-radius:50%;margin-right:6px}
 nav{position:fixed;bottom:0;left:0;right:0;display:flex;background:var(--card);border-top:1px solid var(--line);padding-bottom:env(safe-area-inset-bottom)}
@@ -160,15 +163,36 @@ function report() {
     const list = Object.entries(sums).sort((a, b) => b[1] - a[1]), total = list.reduce((s, e) => s + e[1], 0);
     const box = $('r' + t);
     if (!total) { box.textContent = 'Nothing recorded for this period.'; continue; }
-    let at = 0;
+    const c = $('rcur').value;
     const colour = i => COLORS[i % COLORS.length];
-    const pie = document.createElement('div'); pie.className = 'pie';
-    pie.style.background = 'conic-gradient(' + list.map((e, i) => colour(i) + ' ' + at + '% ' + (at += e[1] / total * 100) + '%').join(',') + ')';
-    box.replaceChildren(pie, row('Total', '', money(total, $('rcur').value)), ...list.map((e, i) => {
-      const r = row(e[0], (e[1] / total * 100).toFixed(1) + '%', money(e[1], $('rcur').value));
+    const pie = (items, sum) => {
+      let at = 0;
+      const p = document.createElement('div'); p.className = 'pie';
+      p.style.background = 'conic-gradient(' + items.map((e, i) => colour(i) + ' ' + at + '% ' + (at += e[1] / sum * 100) + '%').join(',') + ')';
+      return p;
+    };
+    const line = (e, i, sum) => {
+      const r = row(e[0], (e[1] / sum * 100).toFixed(1) + '%', money(e[1], c));
       const dot = document.createElement('i'); dot.className = 'dot'; dot.style.background = colour(i);
       r.firstChild.prepend(dot);
       return r;
+    };
+    box.replaceChildren(pie(list, total), row('Total', 'Tap a category for its breakdown', money(total, c)), ...list.map((e, i) => {
+      const d = document.createElement('details'), h = document.createElement('summary'), key = 'report/' + t + '/' + e[0];
+      const parts = {};
+      for (const x of data.transactions)
+        if (x.Type === t && x.Category === e[0] && cur(String(x.Account)) === c && inPeriod(x.Date)) {
+          const n = String(x.Subcategory || '') || 'No subcategory';
+          parts[n] = (parts[n] || 0) + Number(x.Amount);
+        }
+      const subs = Object.entries(parts).sort((a, b) => b[1] - a[1]);
+      d.className = 'drill'; d.open = open.has(key);
+      d.ontoggle = () => d.open ? open.add(key) : open.delete(key);
+      h.append(line(e, i, total));
+      const inner = document.createElement('div');
+      inner.append(pie(subs, e[1]), ...subs.map((p, j) => line(p, j, e[1])));
+      d.append(h, inner);
+      return d;
     }));
   }
 }
